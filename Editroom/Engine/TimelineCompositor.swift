@@ -47,6 +47,8 @@ struct RenderLayer {
     /// How the source file's picture is encoded; HDR and Log are converted to Rec.709 first.
     let color: SourceColor
     let transform: ClipTransform?
+    let blendMode: BlendMode
+    let chromaKey: ChromaKey?
     /// A video layer's place in its file, for scrubbing from made-ahead frames (nil: not from them).
     let scrub: ScrubSource?
 
@@ -55,6 +57,8 @@ struct RenderLayer {
         self.scrub = scrub
         self.cube = cube
         self.color = color
+        self.blendMode = clip.blendMode ?? .normal
+        self.chromaKey = clip.chromaKey?.isActive == true ? clip.chromaKey : nil
         transform = clip.transform.flatMap { $0.isIdentity ? nil : $0 }
         start = clip.start - plan.leadIn
         end = clip.end + plan.tailOut
@@ -262,12 +266,15 @@ final class TimelineCompositor: NSObject, AVVideoCompositing {
                     "inputCubeData": cube,
                 ])
             }
+            if let key = layer.chromaKey {
+                image = applyChromaKey(image, key: key)
+            }
             if opacity < 0.999 {
                 image = image.applyingFilter("CIColorMatrix", parameters: [
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: opacity),
                 ])
             }
-            out = image.composited(over: out)
+            out = blend(image, over: out, mode: layer.blendMode, frame: frame)
         }
         if instruction.offset != .zero || output != size {
             out = out.transformed(by: CGAffineTransform(translationX: -instruction.offset.x, y: -instruction.offset.y))
@@ -277,5 +284,89 @@ final class TimelineCompositor: NSObject, AVVideoCompositing {
             if let image = caption.image(output: output) { out = image.composited(over: out) }
         }
         return out.cropped(to: CGRect(origin: .zero, size: output))
+    }
+
+    // MARK: - Blend Modes & Chroma Key
+
+    private static let keyCubeLock = NSLock()
+    private static var keyCubeCache: [ChromaKey: Data] = [:]
+
+    private static func chromaCubeData(for key: ChromaKey) -> Data {
+        keyCubeLock.lock()
+        if let cached = keyCubeCache[key] {
+            keyCubeLock.unlock()
+            return cached
+        }
+        keyCubeLock.unlock()
+
+        let size = 32
+        let kr = Float(key.color.r)
+        let kg = Float(key.color.g)
+        let kb = Float(key.color.b)
+        let sim = Float(max(0.02, key.similarity))
+        let smooth = Float(max(0.001, key.smoothness))
+
+        var cube = [Float](repeating: 0, count: size * size * size * 4)
+        var offset = 0
+        for z in 0..<size {
+            let b = Float(z) / Float(size - 1)
+            for y in 0..<size {
+                let g = Float(y) / Float(size - 1)
+                for x in 0..<size {
+                    let r = Float(x) / Float(size - 1)
+                    let dr = r - kr, dg = g - kg, db = b - kb
+                    let dist = sqrtf(dr * dr + dg * dg + db * db) / 1.7320508
+                    var alpha: Float
+                    if dist <= sim {
+                        alpha = 0
+                    } else if dist < sim + smooth {
+                        let t = (dist - sim) / smooth
+                        alpha = t * t * (3 - 2 * t)
+                    } else {
+                        alpha = 1
+                    }
+                    // Premultiplied RGBA for CIColorCube
+                    cube[offset] = r * alpha
+                    cube[offset + 1] = g * alpha
+                    cube[offset + 2] = b * alpha
+                    cube[offset + 3] = alpha
+                    offset += 4
+                }
+            }
+        }
+        let data = Data(bytes: cube, count: cube.count * MemoryLayout<Float>.size)
+        keyCubeLock.lock()
+        if keyCubeCache.count > 16 { keyCubeCache.removeAll() }
+        keyCubeCache[key] = data
+        keyCubeLock.unlock()
+        return data
+    }
+
+    private static func applyChromaKey(_ image: CIImage, key: ChromaKey) -> CIImage {
+        let data = chromaCubeData(for: key)
+        return image.applyingFilter("CIColorCube", parameters: [
+            "inputCubeDimension": 32,
+            "inputCubeData": data,
+        ])
+    }
+
+    private static func blend(_ top: CIImage, over bottom: CIImage, mode: BlendMode, frame: CGRect) -> CIImage {
+        let filterName: String?
+        switch mode {
+        case .normal: filterName = nil
+        case .screen: filterName = "CIScreenBlendMode"
+        case .add: filterName = "CIAdditionCompositing"
+        case .multiply: filterName = "CIMultiplyBlendMode"
+        case .overlay: filterName = "CIOverlayBlendMode"
+        }
+        guard let name = filterName,
+              let f = CIFilter(name: name, parameters: [
+                  kCIInputImageKey: top,
+                  kCIInputBackgroundImageKey: bottom,
+              ]),
+              let result = f.outputImage else {
+            return top.composited(over: bottom)
+        }
+        return result.cropped(to: frame)
     }
 }

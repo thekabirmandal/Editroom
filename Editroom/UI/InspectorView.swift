@@ -309,6 +309,7 @@ struct InspectorView: View {
         if !visual.isEmpty { fadeSection(audio.isEmpty ? "Fade" : "Video fade", visual) }
         if !audio.isEmpty { fadeSection(visual.isEmpty ? "Fade" : "Audio fade", audio) }
         if !visual.isEmpty { colorSection(visual) }
+        if !visual.isEmpty { compositingSection(visual) }
 
     }
 
@@ -539,6 +540,109 @@ struct InspectorView: View {
                              for i in p.clips.indices where ids.contains(p.clips[i].id) { p.clips[i].fadeOutCurve = curve }
                          }
                      }))
+        }
+    }
+
+    @ViewBuilder private func compositingSection(_ clips: [Clip]) -> some View {
+        let ids = Set(clips.map(\.id))
+        let mode = clips[0].blendMode ?? .normal
+        let key = clips[0].chromaKey ?? ChromaKey()
+        let isModified = mode != .normal || key.enabled
+
+        InspectorSection("Compositing", action: isModified ? ("Reset", {
+            model.mutate { p in
+                for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                    p.clips[i].blendMode = nil
+                    p.clips[i].chromaKey = nil
+                }
+            }
+        }) : nil, collapsedByDefault: !isModified, marked: isModified) {
+            HStack(spacing: 8) {
+                RowIconView(icon: .symbol("square.on.square.intersection.dotted"))
+                    .foregroundStyle(Theme.textDim)
+                    .frame(width: 18)
+                Text("Blend")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text)
+                Spacer()
+                MenuField(label: mode.label) {
+                    ForEach(BlendMode.allCases, id: \.self) { m in
+                        Button(m.label) {
+                            model.mutate { p in
+                                for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                    p.clips[i].blendMode = (m == .normal) ? nil : m
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Toggle(isOn: Binding(get: { key.enabled }, set: { on in
+                model.mutate { p in
+                    for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                        var k = p.clips[i].chromaKey ?? ChromaKey()
+                        k.enabled = on
+                        p.clips[i].chromaKey = k.enabled ? k : nil
+                    }
+                }
+            })) {
+                Text("Chroma Key (Greenscreen)")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.text)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+
+            if key.enabled {
+                HStack(spacing: 8) {
+                    RowIconView(icon: .symbol("eyedropper"))
+                        .foregroundStyle(Theme.textDim)
+                        .frame(width: 18)
+                    Text("Key Color")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    ColorPicker("", selection: Binding(get: { key.color.color }, set: { col in
+                        model.live(autoCommit: false) { p in
+                            for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                var k = p.clips[i].chromaKey ?? ChromaKey()
+                                k.enabled = true
+                                k.color = RGBA(col)
+                                p.clips[i].chromaKey = k
+                            }
+                        }
+                    }), supportsOpacity: false)
+                        .labelsHidden()
+                }
+                ParamRow(icon: .symbol("slider.horizontal.3"), label: "Similarity",
+                         value: key.similarity * 100, range: 5...75,
+                         format: { "\(Int($0.rounded()))%" },
+                         onEditing: { if !$0 { model.commitLive() } },
+                         onChange: { v in
+                             model.live(autoCommit: false) { p in
+                                 for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                     var k = p.clips[i].chromaKey ?? ChromaKey()
+                                     k.enabled = true
+                                     k.similarity = v / 100.0
+                                     p.clips[i].chromaKey = k
+                                 }
+                             }
+                         })
+                ParamRow(icon: .symbol("aqi.medium"), label: "Smoothness",
+                         value: key.smoothness * 100, range: 0...40,
+                         format: { "\(Int($0.rounded()))%" },
+                         onEditing: { if !$0 { model.commitLive() } },
+                         onChange: { v in
+                             model.live(autoCommit: false) { p in
+                                 for i in p.clips.indices where ids.contains(p.clips[i].id) {
+                                     var k = p.clips[i].chromaKey ?? ChromaKey()
+                                     k.enabled = true
+                                     k.smoothness = v / 100.0
+                                     p.clips[i].chromaKey = k
+                                 }
+                             }
+                         })
+            }
         }
     }
 

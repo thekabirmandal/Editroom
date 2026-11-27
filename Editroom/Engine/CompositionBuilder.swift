@@ -304,6 +304,8 @@ enum CompositionBuilder {
         hasher.combine(clip.speed)
         hasher.combine(clip.reversed)
         hasher.combine(clip.ramp)
+        hasher.combine(clip.blendMode)
+        hasher.combine(clip.chromaKey)
     }
 
     /// Places one clip's media on a composition track, applying speed by scaling the inserted range.

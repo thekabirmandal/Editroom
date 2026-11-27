@@ -83,6 +83,29 @@ enum FadeCurve: String, Codable, CaseIterable {
     }
 }
 
+enum BlendMode: String, Codable, CaseIterable, Hashable {
+    case normal, screen, add, multiply, overlay
+
+    var label: String {
+        switch self {
+        case .normal: return "Normal"
+        case .screen: return "Screen (Blackscreen)"
+        case .add: return "Add (Lighten)"
+        case .multiply: return "Multiply (Darken)"
+        case .overlay: return "Overlay"
+        }
+    }
+}
+
+struct ChromaKey: Codable, Hashable {
+    var enabled: Bool = false
+    var color: RGBA = RGBA(r: 0, g: 1, b: 0, a: 1)
+    var similarity: Double = 0.32
+    var smoothness: Double = 0.12
+
+    var isActive: Bool { enabled }
+}
+
 struct Clip: Identifiable, Codable, Hashable {
     var id = UUID()
     var trackID: UUID
@@ -117,6 +140,10 @@ struct Clip: Identifiable, Codable, Hashable {
     var ramp: SpeedRamp?
     /// A sound clip whose speech shows on the caption track.
     var captioned: Bool?
+    /// Compositing blend mode for visual clips (nil means normal).
+    var blendMode: BlendMode?
+    /// Chroma key (greenscreen / bluescreen) settings for visual clips.
+    var chromaKey: ChromaKey?
 
     var isFreeze: Bool { freeze == true }
     var playsBackwards: Bool { reversed == true }
